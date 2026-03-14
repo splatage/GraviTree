@@ -22,29 +22,19 @@
             <version>1.21.11-R0.1-SNAPSHOT</version>
             <scope>provided</scope>
         </dependency>
-        <!-- bStats -->
         <dependency>
             <groupId>org.bstats</groupId>
             <artifactId>bstats-bukkit</artifactId>
             <version>3.0.0</version>
             <scope>compile</scope>
         </dependency>
-        <!-- placeholderAPI -->
-        <dependency>
-            <groupId>me.clip</groupId>
-            <artifactId>placeholderapi</artifactId>
-            <version>2.11.7</version>
-            <scope>provided</scope>
-        </dependency>
     </dependencies>
 
     <repositories>
-        <!-- Paper API (recommended over Spigot API) -->
         <repository>
             <id>papermc</id>
             <url>https://repo.papermc.io/repository/maven-public/</url>
         </repository>
-        <!-- Spigot -->
         <repository>
             <id>spigot-repo</id>
             <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
@@ -57,12 +47,7 @@
             <id>CodeMC</id>
             <url>https://repo.codemc.org/repository/maven-public</url>
         </repository>
-        <repository>
-            <id>placeholderapi</id>
-            <url>https://repo.extendedclip.com/content/repositories/placeholderapi/</url>
-        </repository>
     </repositories>
-
 
     <build>
         <defaultGoal>clean package</defaultGoal>
@@ -110,11 +95,6 @@
                             </excludes>
                         </filter>
                     </filters>
-                    <artifactSet>
-                        <excludes>
-                            <exclude>me.clip:placeholderapi</exclude>
-                        </excludes>
-                   </artifactSet>
                 </configuration>
                 <executions>
                     <execution>
