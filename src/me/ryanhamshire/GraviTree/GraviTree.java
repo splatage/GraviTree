@@ -8,6 +8,7 @@ import org.bukkit.World;
 import org.bukkit.World.Environment;
 import org.bukkit.WorldBorder;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.BlockFace;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -35,14 +36,6 @@ import java.util.UUID;
 
 public final class GraviTree extends JavaPlugin implements Listener
 {
-    private static final BlockFace[] CARDINAL_FACES = new BlockFace[]
-    {
-        BlockFace.NORTH,
-        BlockFace.SOUTH,
-        BlockFace.EAST,
-        BlockFace.WEST
-    };
-
     private static final BlockFace[] SAME_LEVEL_FACES = new BlockFace[]
     {
         BlockFace.NORTH,
@@ -54,6 +47,9 @@ public final class GraviTree extends JavaPlugin implements Listener
         BlockFace.SOUTH_EAST,
         BlockFace.SOUTH_WEST
     };
+
+    private static final int INITIAL_SEED_HORIZONTAL_RADIUS = 1;
+    private static final int INITIAL_SEED_VERTICAL_RANGE = 4;
 
     private boolean configEnableOverworldTrees;
     private boolean configEnableNetherTrees;
@@ -218,37 +214,42 @@ public final class GraviTree extends JavaPlugin implements Listener
     private TreePlan analyzeTree(Block brokenBlock, TreeProfile profile)
     {
         final Material trunkType = brokenBlock.getType();
-        if (!passesCutSiteHeuristic(brokenBlock, trunkType))
+        if (!hasNearbyTrunkSeed(brokenBlock, trunkType))
         {
-            debug("Rejected %s: cut-site heuristic failed.", formatBlock(brokenBlock));
+            debug("Rejected %s: no nearby trunk seed found above cut.", formatBlock(brokenBlock));
             return null;
         }
 
         final Block trunkBase = findTrunkBase(brokenBlock, trunkType);
-        if (!hasNaturalSupport(trunkBase, profile))
+        if (!hasNaturalSupport(brokenBlock, trunkBase, trunkType, profile))
         {
             debug("Rejected %s: natural support not found.", formatBlock(brokenBlock));
             return null;
         }
 
-        final Block trunkTop = findTrunkTop(brokenBlock, trunkType);
-        final int trunkHeight = trunkTop.getY() - trunkBase.getY() + 1;
-        if (trunkHeight < 2)
-        {
-            debug("Rejected %s: trunk height %d is too small.", formatBlock(brokenBlock), trunkHeight);
-            return null;
-        }
-
-        if (!hasCanopyEvidence(trunkTop, profile))
-        {
-            debug("Rejected %s: canopy evidence missing.", formatBlock(brokenBlock));
-            return null;
-        }
-
-        final List<BlockKey> fallingBlocks = collectFallingBlocks(brokenBlock, trunkBase, trunkType);
+        final List<PlannedBlock> fallingBlocks = collectFallingBlocks(brokenBlock, trunkBase, trunkType);
         if (fallingBlocks == null || fallingBlocks.isEmpty())
         {
             debug("Rejected %s: no falling blocks gathered.", formatBlock(brokenBlock));
+            return null;
+        }
+
+        if (!passesLowerFootprintHeuristic(fallingBlocks))
+        {
+            debug("Rejected %s: lower footprint is too broad.", formatBlock(brokenBlock));
+            return null;
+        }
+
+        final int connectedHeight = highestY(fallingBlocks) - trunkBase.getY() + 1;
+        if (connectedHeight < 2)
+        {
+            debug("Rejected %s: connected height %d is too small.", formatBlock(brokenBlock), connectedHeight);
+            return null;
+        }
+
+        if (!hasCanopyEvidence(fallingBlocks, brokenBlock.getWorld(), profile))
+        {
+            debug("Rejected %s: canopy evidence missing around connected crown.", formatBlock(brokenBlock));
             return null;
         }
 
@@ -260,38 +261,64 @@ public final class GraviTree extends JavaPlugin implements Listener
         );
     }
 
-    private boolean passesCutSiteHeuristic(Block brokenBlock, Material trunkType)
+    private boolean hasNearbyTrunkSeed(Block brokenBlock, Material trunkType)
     {
-        int cardinalMatches = 0;
-        boolean north = false;
-        boolean south = false;
-        boolean east = false;
-        boolean west = false;
+        final World world = brokenBlock.getWorld();
+        final int maxY = Math.min(world.getMaxHeight() - 1, brokenBlock.getY() + INITIAL_SEED_VERTICAL_RANGE);
 
-        for (BlockFace face : CARDINAL_FACES)
+        for (int y = brokenBlock.getY(); y <= maxY; y++)
         {
-            if (brokenBlock.getRelative(face).getType() == trunkType)
+            for (int x = brokenBlock.getX() - INITIAL_SEED_HORIZONTAL_RADIUS; x <= brokenBlock.getX() + INITIAL_SEED_HORIZONTAL_RADIUS; x++)
             {
-                cardinalMatches++;
-                switch (face)
+                for (int z = brokenBlock.getZ() - INITIAL_SEED_HORIZONTAL_RADIUS; z <= brokenBlock.getZ() + INITIAL_SEED_HORIZONTAL_RADIUS; z++)
                 {
-                    case NORTH -> north = true;
-                    case SOUTH -> south = true;
-                    case EAST -> east = true;
-                    case WEST -> west = true;
-                    default ->
+                    if (x == brokenBlock.getX() && y == brokenBlock.getY() && z == brokenBlock.getZ())
                     {
+                        continue;
+                    }
+
+                    if (world.getBlockAt(x, y, z).getType() == trunkType)
+                    {
+                        return true;
                     }
                 }
             }
         }
 
-        if (cardinalMatches > 2)
+        return false;
+    }
+
+    private boolean passesLowerFootprintHeuristic(List<PlannedBlock> fallingBlocks)
+    {
+        final int lowestY = lowestY(fallingBlocks);
+
+        int count = 0;
+        int minX = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        int maxZ = Integer.MIN_VALUE;
+
+        for (PlannedBlock plannedBlock : fallingBlocks)
+        {
+            final BlockKey key = plannedBlock.key();
+            if (key.y() != lowestY)
+            {
+                continue;
+            }
+
+            count++;
+            minX = Math.min(minX, key.x());
+            maxX = Math.max(maxX, key.x());
+            minZ = Math.min(minZ, key.z());
+            maxZ = Math.max(maxZ, key.z());
+        }
+
+        if (count == 0)
         {
             return false;
         }
 
-        return cardinalMatches != 2 || !((north && south) || (east && west));
+        return count <= 4 && (maxX - minX) <= 2 && (maxZ - minZ) <= 2;
     }
 
     private Block findTrunkBase(Block start, Material trunkType)
@@ -304,17 +331,35 @@ public final class GraviTree extends JavaPlugin implements Listener
         return current;
     }
 
-    private Block findTrunkTop(Block start, Material trunkType)
+    private boolean hasNaturalSupport(Block brokenBlock, Block trunkBase, Material trunkType, TreeProfile profile)
     {
-        Block current = start;
-        while (current.getRelative(BlockFace.UP).getType() == trunkType)
+        if (hasNaturalSupportAt(trunkBase, profile))
         {
-            current = current.getRelative(BlockFace.UP);
+            return true;
         }
-        return current;
+
+        final World world = brokenBlock.getWorld();
+        final int minY = Math.max(world.getMinHeight() + 1, brokenBlock.getY() - Math.min(this.configMaxVerticalRange, 12));
+
+        for (int y = brokenBlock.getY() - 1; y >= minY; y--)
+        {
+            final Material columnType = world.getBlockAt(brokenBlock.getX(), y, brokenBlock.getZ()).getType();
+            if (!isSupportScanPassThrough(columnType, trunkType))
+            {
+                break;
+            }
+
+            final Block candidateBase = world.getBlockAt(brokenBlock.getX(), y + 1, brokenBlock.getZ());
+            if (hasNaturalSupportAt(candidateBase, profile))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    private boolean hasNaturalSupport(Block trunkBase, TreeProfile profile)
+    private boolean hasNaturalSupportAt(Block trunkBase, TreeProfile profile)
     {
         final int y = trunkBase.getY() - 1;
         for (int x = trunkBase.getX() - 1; x <= trunkBase.getX() + 1; x++)
@@ -332,19 +377,28 @@ public final class GraviTree extends JavaPlugin implements Listener
         return false;
     }
 
-    private boolean hasCanopyEvidence(Block trunkTop, TreeProfile profile)
+    private boolean hasCanopyEvidence(List<PlannedBlock> fallingBlocks, World world, TreeProfile profile)
     {
-        final World world = trunkTop.getWorld();
-        for (int y = trunkTop.getY() - 1; y <= trunkTop.getY() + 2; y++)
+        final int highestY = highestY(fallingBlocks);
+        for (PlannedBlock plannedBlock : fallingBlocks)
         {
-            for (int x = trunkTop.getX() - 2; x <= trunkTop.getX() + 2; x++)
+            final BlockKey key = plannedBlock.key();
+            if (key.y() < highestY - 1)
             {
-                for (int z = trunkTop.getZ() - 2; z <= trunkTop.getZ() + 2; z++)
+                continue;
+            }
+
+            for (int y = key.y() - 1; y <= key.y() + 2; y++)
+            {
+                for (int x = key.x() - 2; x <= key.x() + 2; x++)
                 {
-                    final Material material = world.getBlockAt(x, y, z).getType();
-                    if (profile.isCanopy(material))
+                    for (int z = key.z() - 2; z <= key.z() + 2; z++)
                     {
-                        return true;
+                        final Material material = world.getBlockAt(x, y, z).getType();
+                        if (profile.isCanopy(material))
+                        {
+                            return true;
+                        }
                     }
                 }
             }
@@ -353,18 +407,33 @@ public final class GraviTree extends JavaPlugin implements Listener
         return false;
     }
 
-    private List<BlockKey> collectFallingBlocks(Block brokenBlock, Block trunkBase, Material trunkType)
+    private static int highestY(List<PlannedBlock> fallingBlocks)
+    {
+        int highestY = Integer.MIN_VALUE;
+        for (PlannedBlock plannedBlock : fallingBlocks)
+        {
+            highestY = Math.max(highestY, plannedBlock.key().y());
+        }
+        return highestY;
+    }
+
+    private static int lowestY(List<PlannedBlock> fallingBlocks)
+    {
+        int lowestY = Integer.MAX_VALUE;
+        for (PlannedBlock plannedBlock : fallingBlocks)
+        {
+            lowestY = Math.min(lowestY, plannedBlock.key().y());
+        }
+        return lowestY;
+    }
+
+    private List<PlannedBlock> collectFallingBlocks(Block brokenBlock, Block trunkBase, Material trunkType)
     {
         final ArrayDeque<Block> queue = new ArrayDeque<>();
         final Set<BlockKey> queued = new HashSet<>();
         final Set<BlockKey> falling = new HashSet<>();
 
-        enqueueSeed(queue, queued, brokenBlock.getRelative(BlockFace.UP), trunkType, brokenBlock.getY());
-        for (BlockFace face : SAME_LEVEL_FACES)
-        {
-            enqueueSeed(queue, queued, brokenBlock.getRelative(face), trunkType, brokenBlock.getY());
-            enqueueSeed(queue, queued, brokenBlock.getRelative(BlockFace.UP).getRelative(face), trunkType, brokenBlock.getY());
-        }
+        enqueueInitialSeeds(queue, queued, brokenBlock, trunkType);
 
         int scanned = 0;
         while (!queue.isEmpty())
@@ -425,9 +494,46 @@ public final class GraviTree extends JavaPlugin implements Listener
         ordered.sort(
             Comparator
                 .comparingInt(BlockKey::y)
+                .reversed()
                 .thenComparingInt(key -> distanceSquared(key, brokenBlock))
         );
-        return ordered;
+
+        final List<PlannedBlock> planned = new ArrayList<>(ordered.size());
+        for (BlockKey key : ordered)
+        {
+            final Block block = brokenBlock.getWorld().getBlockAt(key.x(), key.y(), key.z());
+            planned.add(new PlannedBlock(key, block.getBlockData().clone()));
+        }
+
+        return planned;
+    }
+
+    private void enqueueInitialSeeds(ArrayDeque<Block> queue, Set<BlockKey> queued, Block brokenBlock, Material trunkType)
+    {
+        final World world = brokenBlock.getWorld();
+        final int maxY = Math.min(world.getMaxHeight() - 1, brokenBlock.getY() + INITIAL_SEED_VERTICAL_RANGE);
+
+        for (int y = brokenBlock.getY(); y <= maxY; y++)
+        {
+            for (int x = brokenBlock.getX() - INITIAL_SEED_HORIZONTAL_RADIUS; x <= brokenBlock.getX() + INITIAL_SEED_HORIZONTAL_RADIUS; x++)
+            {
+                for (int z = brokenBlock.getZ() - INITIAL_SEED_HORIZONTAL_RADIUS; z <= brokenBlock.getZ() + INITIAL_SEED_HORIZONTAL_RADIUS; z++)
+                {
+                    if (x == brokenBlock.getX() && y == brokenBlock.getY() && z == brokenBlock.getZ())
+                    {
+                        continue;
+                    }
+
+                    enqueueSeed(queue, queued, world.getBlockAt(x, y, z), trunkType, brokenBlock.getY());
+                }
+            }
+        }
+
+        for (BlockFace face : SAME_LEVEL_FACES)
+        {
+            enqueueSeed(queue, queued, brokenBlock.getRelative(face), trunkType, brokenBlock.getY());
+            enqueueSeed(queue, queued, brokenBlock.getRelative(BlockFace.UP).getRelative(face), trunkType, brokenBlock.getY());
+        }
     }
 
     private void enqueueSeed(ArrayDeque<Block> queue, Set<BlockKey> queued, Block block, Material trunkType, int minimumY)
@@ -472,7 +578,16 @@ public final class GraviTree extends JavaPlugin implements Listener
             return false;
         }
 
-        final Material type = block.getType();
+        return isCollapsePassThrough(block.getType());
+    }
+
+    private static boolean isSupportScanPassThrough(Material material, Material trunkType)
+    {
+        return material == trunkType || isCollapsePassThrough(material);
+    }
+
+    private static boolean isCollapsePassThrough(Material type)
+    {
         return Tag.LEAVES.isTagged(type)
             || type == Material.AIR
             || type == Material.VINE
@@ -537,7 +652,11 @@ public final class GraviTree extends JavaPlugin implements Listener
         return block.getWorld().getName() + " @ " + block.getX() + "," + block.getY() + "," + block.getZ();
     }
 
-    private record TreePlan(UUID worldId, Material trunkType, BlockKey brokenBlock, List<BlockKey> fallingBlocks)
+    private record TreePlan(UUID worldId, Material trunkType, BlockKey brokenBlock, List<PlannedBlock> fallingBlocks)
+    {
+    }
+
+    private record PlannedBlock(BlockKey key, BlockData blockData)
     {
     }
 
@@ -608,6 +727,7 @@ public final class GraviTree extends JavaPlugin implements Listener
     private final class CollapseTask extends BukkitRunnable
     {
         private final TreePlan treePlan;
+        private boolean prepared = false;
         private int nextIndex = 0;
 
         private CollapseTask(TreePlan treePlan)
@@ -625,15 +745,17 @@ public final class GraviTree extends JavaPlugin implements Listener
                 return;
             }
 
+            if (!this.prepared)
+            {
+                prepareCollapse(world);
+                this.prepared = true;
+            }
+
             int processedThisTick = 0;
             while (this.nextIndex < this.treePlan.fallingBlocks().size() && processedThisTick < configCollapseBlocksPerTick)
             {
-                final BlockKey nextKey = this.treePlan.fallingBlocks().get(this.nextIndex++);
-                final Block block = world.getBlockAt(nextKey.x(), nextKey.y(), nextKey.z());
-                if (block.getType() == this.treePlan.trunkType())
-                {
-                    collapseBlock(block);
-                }
+                final PlannedBlock nextBlock = this.treePlan.fallingBlocks().get(this.nextIndex++);
+                collapseBlock(world, nextBlock);
                 processedThisTick++;
             }
 
@@ -643,18 +765,34 @@ public final class GraviTree extends JavaPlugin implements Listener
             }
         }
 
-        private void collapseBlock(Block block)
+        private void prepareCollapse(World world)
         {
-            Block underBlock = block.getRelative(BlockFace.DOWN);
+            for (PlannedBlock plannedBlock : this.treePlan.fallingBlocks())
+            {
+                final BlockKey key = plannedBlock.key();
+                final Block block = world.getBlockAt(key.x(), key.y(), key.z());
+                if (block.getType() == plannedBlock.blockData().getMaterial())
+                {
+                    block.setType(Material.AIR, false);
+                }
+            }
+        }
+
+        private void collapseBlock(World world, PlannedBlock plannedBlock)
+        {
+            final BlockKey key = plannedBlock.key();
+            Block underBlock = world.getBlockAt(key.x(), key.y() - 1, key.z());
             while (isBreakableBelow(underBlock))
             {
                 underBlock.breakNaturally();
                 underBlock = underBlock.getRelative(BlockFace.DOWN);
             }
 
-            final FallingBlock fallingBlock = block.getWorld().spawnFallingBlock(block.getLocation().add(0.5D, 0.0D, 0.5D), block.getBlockData());
+            final FallingBlock fallingBlock = world.spawnFallingBlock(
+                world.getBlockAt(key.x(), key.y(), key.z()).getLocation().add(0.5D, 0.0D, 0.5D),
+                plannedBlock.blockData()
+            );
             fallingBlock.setDropItem(configAllowBlocksDropping);
-            block.setType(Material.AIR);
         }
     }
 }
